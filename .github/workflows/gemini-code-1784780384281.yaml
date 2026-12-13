@@ -63,6 +63,15 @@ jobs:
           flutter_rust_bridge_codegen --rust-input ..\src\flutter_ffi.rs --dart-output .\lib\generated_bridge.dart
           cd ..
 
+    # 7.5 Pre-build virtual display DLL into the deps path build.py expects (newer Cargo only emits the cdylib under target/release)
+    - name: Pre-build virtual display DLL
+      shell: pwsh
+      run: |
+        cargo build --locked --release --manifest-path libs/virtual_display/dylib/Cargo.toml
+        New-Item -ItemType Directory -Force target/release/deps | Out-Null
+        Copy-Item target/release/dylib_virtual_display.dll target/release/deps/dylib_virtual_display.dll -Force
+        ls target/release/deps/dylib_virtual_display.dll
+
       # 8. 执行最终编译打包
       - name: Build Windows Executable
         run: |
