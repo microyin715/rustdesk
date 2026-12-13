@@ -2081,6 +2081,14 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    // Built-in custom server defaults (microyin)
+    {
+        let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();
+        defaults.insert("custom-rendezvous-server".to_owned(), "rustdesk.tools123.eu.org".to_owned());
+        defaults.insert("relay-server".to_owned(), "wl.tools123.eu.org".to_owned());
+        defaults.insert("api-server".to_owned(), "https://rustdesk.tools123.eu.org:21114".to_owned());
+        defaults.insert("key".to_owned(), "hQfHffaZRODF4ythNyM4gAwKTBbQpB1d8mBDwRy3ay8=".to_owned());
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
