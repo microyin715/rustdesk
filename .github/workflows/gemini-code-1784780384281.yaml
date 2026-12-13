@@ -31,6 +31,11 @@ jobs:
           echo "RENDEZVOUS_SERVER=${{ secrets.RENDEZVOUS_SERVER }}" >> $env:GITHUB_ENV
           echo "RS_PUB_KEY=${{ secrets.RS_PUB_KEY }}" >> $env:GITHUB_ENV
 
+      # 安装 unzip (flutter-action 依赖)
+      - name: Install unzip
+        shell: pwsh
+        run: choco install unzip -y
+
       # 5. 设置 Flutter 环境
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
