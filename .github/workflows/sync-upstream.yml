@@ -5,7 +5,7 @@ on:
 
 permissions:
   contents: write
-  workflows: write
+
 
 jobs:
   sync:
@@ -198,7 +198,7 @@ jobs:
                     path: SignOutput/rustdesk-1.5.5-x86_64.exe
                     if-no-files-found: error
           YAML
-          rm -f .github/workflows/sync-upstream.yml
+          git restore --source=HEAD --staged --worktree -- .github/workflows/; git ls-files .github/workflows | sort > /tmp/wf-cur.txt; git ls-tree -r --name-only HEAD -- .github/workflows | sort > /tmp/wf-old.txt; comm -23 /tmp/wf-cur.txt /tmp/wf-old.txt | xargs -r git rm -q --cached --ignore-unmatch --; comm -23 /tmp/wf-cur.txt /tmp/wf-old.txt | xargs -r rm -f --
           echo "=== version ==="
           grep -m1 '^version' Cargo.toml
           echo "=== custom config in src/common.rs ==="
