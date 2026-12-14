@@ -20,7 +20,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           HOST="rustdesk.tools123.eu.org"
-          KEY="$(sed -n 's/.*PUBLIC_RS_PUB_KEY: &str = "\([^"]*\)".*/\1/p' src/common.rs | head -n1)"
+          KEY="$(grep -oP 'defaults\.insert\("key".*?"\K[A-Za-z0-9+/=]{40,}' src/common.rs | head -n1)"
           test -n "$KEY"
           echo "custom key length: ${#KEY}"
           cp CLAUDE.md /tmp/CLAUDE.md 2>/dev/null || true
