@@ -46,9 +46,9 @@ jobs:
       - name: Install flutter rust bridge deps
         run: |
           cargo install cargo-expand --version 1.0.95 --locked
-          cargo install flutter_rust_bridge_codegen --version 1.80.1 --locked
-          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff || true
-          cd flutter && flutter pub get
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml && git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          pushd flutter && flutter pub get --enforce-lockfile && popd
       - name: Build bridge
         run: |
           ~/.cargo/bin/flutter_rust_bridge_codegen \
@@ -109,6 +109,12 @@ jobs:
               if (Test-Path $dir) { Copy-Item -Force $dll.FullName (Join-Path $dir "flutter_windows.dll") }
             }
           }
+      - name: Patch flutter dropdown
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$FLUTTER_ROOT"
+          cd "$FLUTTER_ROOT"
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
       - name: Flutter pub get
         shell: pwsh
         run: |
