@@ -1,0 +1,211 @@
+name: Sync Upstream
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync upstream 1.5.5 and restore custom config
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          HOST="rustdesk.tools123.eu.org"
+          KEY="$(sed -n 's/.*PUBLIC_RS_PUB_KEY: &str = "\([^"]*\)".*/\1/p' src/common.rs | head -n1)"
+          test -n "$KEY"
+          echo "custom key length: ${#KEY}"
+          cp CLAUDE.md /tmp/CLAUDE.md 2>/dev/null || true
+          git remote add upstream https://github.com/rustdesk/rustdesk.git
+          git fetch upstream refs/tags/1.5.5
+          UP="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          echo "upstream 1.5.5 commit: $UP"
+          git merge -s ours --no-edit -m "Merge upstream rustdesk 1.5.5, keep custom server config" "$UP"
+          git restore --source="$UP" --staged --worktree -- .
+          git ls-files | sort > /tmp/cur.txt
+          git ls-tree -r --name-only "$UP" | sort > /tmp/up.txt
+          comm -23 /tmp/cur.txt /tmp/up.txt > /tmp/extra.txt || true
+          echo "files not in upstream (to remove):"
+          cat /tmp/extra.txt
+          while IFS= read -r f; do
+            if [ -n "$f" ]; then git rm -q --cached --ignore-unmatch -- "$f" || true; rm -f -- "$f"; fi
+          done < /tmp/extra.txt
+          if [ -f /tmp/CLAUDE.md ]; then cp /tmp/CLAUDE.md CLAUDE.md; fi
+          KEY="$KEY" HOST="$HOST" python3 - <<'PY'
+          import os, re, pathlib
+          host = os.environ['HOST']; key = os.environ['KEY']
+          p = pathlib.Path('src/common.rs'); s = p.read_text()
+          def rep(old, new, name, required=True):
+              global s
+              if old in s:
+                  s = s.replace(old, new, 1); print('patched', name)
+              elif required:
+                  raise SystemExit(f'anchor not found: {name}')
+              else:
+                  print('skip (not found)', name)
+          rep('pub fn load_custom_client() {', 'pub fn load_custom_client() {\n    {\n        let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();\n        defaults.entry("custom-rendezvous-server".to_owned()).or_insert_with(|| "' + host + '".to_owned());\n        defaults.entry("relay-server".to_owned()).or_insert_with(|| "' + host + '".to_owned());\n        defaults.entry("api-server".to_owned()).or_insert_with(|| "https://' + host + '".to_owned());\n        defaults.entry("key".to_owned()).or_insert_with(|| "' + key + '".to_owned());\n    }', 'load_custom_client defaults')
+          rep('    if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {\n        return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();\n    }\n    "".to_owned()', '    if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {\n        return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();\n    }\n    "' + host + '".to_owned()', 'get_custom_rendezvous_server fallback')
+          rep('    let s0 = get_custom_rendezvous_server(custom);', '    let s0 = get_custom_rendezvous_server(custom);\n    if s0 == "' + host + '" {\n        return "https://' + host + '".to_owned();\n    }', 'get_api_server custom host')
+          rep('"https://admin.rustdesk.com".to_owned()', '"https://' + host + '".to_owned()', 'get_api_server fallback', required=False)
+          rep('key = config::RS_PUB_KEY.to_owned();', 'key = "' + key + '".to_owned();', 'get_key fallback', required=False)
+          p.write_text(s)
+          for cfg in pathlib.Path('libs').rglob('config.rs'):
+              t = cfg.read_text(); orig = t
+              t = re.sub(r'(pub const RS_PUB_KEY: &str = ")[^"]*(")', r'\g<1>' + key + r'\g<2>', t)
+              t = re.sub(r'pub const RENDEZVOUS_SERVERS: &\[&str\] = &\[.*?\];', 'pub const RENDEZVOUS_SERVERS: &[&str] = &["' + host + '"];', t, flags=re.S)
+              t = re.sub(r'pub const RELAY_SERVERS: &\[&str\] = &\[.*?\];', 'pub const RELAY_SERVERS: &[&str] = &["' + host + '"];', t, flags=re.S)
+              if t != orig:
+                  cfg.write_text(t); print('patched', cfg)
+          med = pathlib.Path('src/rendezvous_mediator.rs')
+          if med.exists():
+              t = med.read_text()
+              if 'relay_server = provided_relay_server.to_owned();' in t:
+                  med.write_text(t.replace('relay_server = provided_relay_server.to_owned();', 'relay_server = "' + host + '".to_owned();', 1))
+                  print('patched rendezvous_mediator relay fallback')
+          PY
+          cat > .github/workflows/gemini-code-1784780384281.yaml <<'YAML'
+          name: Build Custom Client
+
+          on:
+            workflow_dispatch:
+
+          jobs:
+            generate-bridge:
+              uses: ./.github/workflows/bridge.yml
+              with:
+                use-cache: true
+            build-windows-x64:
+              name: Windows x64 installer
+              needs: generate-bridge
+              runs-on: windows-2022
+              env:
+                VERSION: "1.5.5"
+                VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+              steps:
+                - name: Checkout source code
+                  uses: actions/checkout@v4
+                  with:
+                    submodules: recursive
+                    persist-credentials: false
+                - name: Download bridge artifact
+                  uses: actions/download-artifact@v4
+                  with:
+                    name: bridge-artifact
+                    path: ./
+                - name: Install LLVM and Clang
+                  uses: KyleMayes/install-llvm-action@v2
+                  with:
+                    version: "15.0.6"
+                - name: Install flutter
+                  uses: subosito/flutter-action@v2
+                  with:
+                    channel: stable
+                    flutter-version: "3.24.5"
+                    architecture: x64
+                - name: Replace flutter engine with custom build
+                  shell: pwsh
+                  run: |
+                    Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+                    Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
+                    $dll = Get-ChildItem -Path windows-x64-release -Recurse -Filter flutter_windows.dll | Select-Object -First 1
+                    if ($dll) {
+                      foreach ($dir in @("flutter/bin/cache/artifacts/engine/windows-x64-release", "flutter/bin/cache/artifacts/engine/windows-x64")) {
+                        if (Test-Path $dir) { Copy-Item -Force $dll.FullName (Join-Path $dir "flutter_windows.dll") }
+                      }
+                    }
+                - name: Patch flutter dropdown
+                  shell: bash
+                  run: |
+                    FLUTTER_DIR="$(dirname "$(dirname "$(which flutter)")")"
+                    DROPDOWN="$FLUTTER_DIR/packages/flutter/lib/src/material/dropdown.dart"
+                    if [ -f "$DROPDOWN" ]; then
+                      sed -i 's/double? menuMaxHeight,/double? menuMaxHeight,\n    bool enableFeedback = true,/' "$DROPDOWN" || true
+                    fi
+                - name: Flutter pub get
+                  shell: pwsh
+                  run: |
+                    cd flutter
+                    flutter pub get --enforce-lockfile
+                - name: Install Rust toolchain
+                  uses: dtolnay/rust-toolchain@v1
+                  with:
+                    toolchain: "1.75"
+                    targets: x86_64-pc-windows-msvc
+                    components: rustfmt
+                - name: Setup vcpkg
+                  uses: lukka/run-vcpkg@v11
+                  with:
+                    vcpkgDirectory: 'C:\vcpkg'
+                    vcpkgGitCommitId: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+                - name: Install vcpkg dependencies
+                  shell: bash
+                  env:
+                    VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+                    VCPKG_BINARY_SOURCES: clear
+                  run: |
+                    "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+                - name: Build rustdesk
+                  shell: pwsh
+                  run: |
+                    python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+                    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                    Move-Item -Force .\flutter\build\windows\x64\runner\Release .\rustdesk
+                    Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+                    Expand-Archive usbmmidd_v2.zip -DestinationPath . -Force
+                    Move-Item -Force .\usbmmidd_v2 .\rustdesk\usbmmidd_v2
+                    Remove-Item -Recurse -Force .\rustdesk\usbmmidd_v2\Win32 -ErrorAction SilentlyContinue
+                    try {
+                      Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.3.zip -OutFile rustdesk_printer_driver_v4.zip
+                      Expand-Archive rustdesk_printer_driver_v4.zip -DestinationPath . -Force
+                      New-Item -ItemType Directory -Force -Path .\rustdesk\drivers | Out-Null
+                      Move-Item -Force .\rustdesk_printer_driver_v4 .\rustdesk\drivers\rustdesk_printer_driver_v4
+                    } catch {
+                      Write-Host "Printer driver download failed: $_"
+                    }
+                    Get-ChildItem .\rustdesk
+                - name: Find Runner.res
+                  shell: bash
+                  continue-on-error: true
+                  run: |
+                    find ./flutter/build/windows/x64/runner/ -name "Runner.res" -exec cp {} ./libs/portable/ \;
+                    ls -l ./libs/portable/
+                - name: Build installer exe (self-extracted)
+                  shell: bash
+                  run: |
+                    set -e
+                    sed -i '/dpiAware/d' libs/portable/Cargo.toml || true
+                    cd libs/portable
+                    pip3 install -r requirements.txt
+                    python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+                    cd ../..
+                    mkdir -p SignOutput
+                    mv target/release/rustdesk-portable-packer.exe "SignOutput/rustdesk-$VERSION-x86_64.exe"
+                    ls -lh SignOutput/
+                    sha256sum SignOutput/*
+                - name: Upload installer artifact
+                  uses: actions/upload-artifact@v4
+                  with:
+                    name: rustdesk-custom-windows-x64-1.5.5-installer
+                    path: SignOutput/rustdesk-1.5.5-x86_64.exe
+                    if-no-files-found: error
+          YAML
+          rm -f .github/workflows/sync-upstream.yml
+          echo "=== version ==="
+          grep -m1 '^version' Cargo.toml
+          echo "=== custom config in src/common.rs ==="
+          grep -n "rustdesk.tools123.eu.org" src/common.rs
+          echo "=== custom workflow ==="
+          ls -l .github/workflows/gemini-code-1784780384281.yaml
+          git add -A
+          git status --short | head -n 50
+          git commit --amend --no-edit
+          git log --oneline -3
+          git push origin HEAD:master
